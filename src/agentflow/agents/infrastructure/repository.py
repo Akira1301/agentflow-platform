@@ -52,6 +52,7 @@ class SqlAlchemyAgentRepository:
                 temperature=agent.temperature,
                 max_steps=agent.max_steps,
                 timeout_seconds=agent.timeout_seconds,
+                tool_names=list(agent.tool_names),
                 status=agent.status,
                 version=agent.version,
                 updated_at=agent.updated_at,
@@ -81,6 +82,7 @@ class SqlAlchemyAgentRepository:
             temperature=agent.temperature,
             max_steps=agent.max_steps,
             timeout_seconds=agent.timeout_seconds,
+            tool_names=list(agent.tool_names),
             status=agent.status,
             version=agent.version,
             created_at=agent.created_at,
@@ -102,4 +104,5 @@ class SqlAlchemyAgentRepository:
             version=model.version,
             created_at=model.created_at,
             updated_at=model.updated_at,
+            tool_names=tuple(model.tool_names),
         )

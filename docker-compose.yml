@@ -9,10 +9,36 @@ services:
       AGENTFLOW_DEBUG: ${AGENTFLOW_DEBUG:-false}
       AGENTFLOW_LOG_LEVEL: ${AGENTFLOW_LOG_LEVEL:-INFO}
       AGENTFLOW_DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@postgres:5432/agentflow?ssl=disable
+      AGENTFLOW_LLM_PROVIDER: ${AGENTFLOW_LLM_PROVIDER:-mock}
+      AGENTFLOW_LLM_BASE_URL: ${AGENTFLOW_LLM_BASE_URL:-https://api.openai.com/v1}
+      AGENTFLOW_LLM_API_KEY: ${AGENTFLOW_LLM_API_KEY:-}
+      AGENTFLOW_LLM_DEFAULT_MODEL: ${AGENTFLOW_LLM_DEFAULT_MODEL:-gpt-4o-mini}
+      AGENTFLOW_LLM_TIMEOUT_SECONDS: ${AGENTFLOW_LLM_TIMEOUT_SECONDS:-30}
+      AGENTFLOW_LLM_MAX_RETRIES: ${AGENTFLOW_LLM_MAX_RETRIES:-2}
+      AGENTFLOW_LLM_RETRY_BASE_DELAY_SECONDS: ${AGENTFLOW_LLM_RETRY_BASE_DELAY_SECONDS:-0.25}
+      AGENTFLOW_TOOLS_MAX_RETRIES: ${AGENTFLOW_TOOLS_MAX_RETRIES:-2}
+      AGENTFLOW_TOOLS_RETRY_BASE_DELAY_SECONDS: ${AGENTFLOW_TOOLS_RETRY_BASE_DELAY_SECONDS:-0.1}
+      AGENTFLOW_WORKFLOW_MAX_TOOL_CALLS: ${AGENTFLOW_WORKFLOW_MAX_TOOL_CALLS:-3}
+      AGENTFLOW_WORKFLOW_TOOL_RESULT_MAX_CHARS: ${AGENTFLOW_WORKFLOW_TOOL_RESULT_MAX_CHARS:-4000}
+      AGENTFLOW_KNOWLEDGE_CHUNK_SIZE: ${AGENTFLOW_KNOWLEDGE_CHUNK_SIZE:-1000}
+      AGENTFLOW_KNOWLEDGE_CHUNK_OVERLAP: ${AGENTFLOW_KNOWLEDGE_CHUNK_OVERLAP:-200}
+      AGENTFLOW_KNOWLEDGE_MAX_UPLOAD_BYTES: ${AGENTFLOW_KNOWLEDGE_MAX_UPLOAD_BYTES:-5242880}
+      AGENTFLOW_EMBEDDING_PROVIDER: ${AGENTFLOW_EMBEDDING_PROVIDER:-mock}
+      AGENTFLOW_EMBEDDING_BASE_URL: ${AGENTFLOW_EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      AGENTFLOW_EMBEDDING_API_KEY: ${AGENTFLOW_EMBEDDING_API_KEY:-}
+      AGENTFLOW_EMBEDDING_DIMENSIONS: ${AGENTFLOW_EMBEDDING_DIMENSIONS:-32}
+      AGENTFLOW_EMBEDDING_TIMEOUT_SECONDS: ${AGENTFLOW_EMBEDDING_TIMEOUT_SECONDS:-30}
+      AGENTFLOW_EMBEDDING_MAX_RETRIES: ${AGENTFLOW_EMBEDDING_MAX_RETRIES:-2}
+      AGENTFLOW_EMBEDDING_RETRY_BASE_DELAY_SECONDS: ${AGENTFLOW_EMBEDDING_RETRY_BASE_DELAY_SECONDS:-0.25}
+      AGENTFLOW_QDRANT_URL: http://qdrant:6333
+      AGENTFLOW_QDRANT_API_KEY: ${AGENTFLOW_QDRANT_API_KEY:-}
+      AGENTFLOW_QDRANT_TIMEOUT_SECONDS: ${AGENTFLOW_QDRANT_TIMEOUT_SECONDS:-10}
     ports:
       - "8000:8000"
     depends_on:
       postgres:
+        condition: service_healthy
+      qdrant:
         condition: service_healthy
 
   integration-tests:
@@ -22,8 +48,11 @@ services:
     command: pytest -m integration -v
     environment:
       AGENTFLOW_TEST_DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@postgres:5432/agentflow_test?ssl=disable
+      AGENTFLOW_QDRANT_URL: http://qdrant:6333
     depends_on:
       postgres:
+        condition: service_healthy
+      qdrant:
         condition: service_healthy
     profiles: [test]
 
@@ -44,5 +73,19 @@ services:
       timeout: 5s
       retries: 5
 
+  qdrant:
+    image: qdrant/qdrant:v1.18.2
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6333'"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   postgres_data:
+  qdrant_data:

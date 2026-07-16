@@ -18,6 +18,9 @@ class JsonFormatter(logging.Formatter):
         correlation_id = correlation_id or correlation_id_context.get()
         if correlation_id:
             payload["correlation_id"] = correlation_id
+        tool_data = getattr(record, "tool_data", None)
+        if tool_data is not None:
+            payload["tool"] = tool_data
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False)

@@ -29,6 +29,7 @@ def agent_payload(name: str = "Research agent") -> dict[str, object]:
         "temperature": 0.4,
         "max_steps": 8,
         "timeout_seconds": 120,
+        "tool_names": ["calculator"],
     }
 
 
@@ -47,6 +48,7 @@ async def test_create_and_get_agent(agents_client: AsyncClient) -> None:
     assert response.json() == created
     assert created["status"] == "draft"
     assert created["version"] == 1
+    assert created["tool_names"] == ["calculator"]
 
 
 async def test_update_agent_and_reject_stale_version(

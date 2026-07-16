@@ -91,3 +91,13 @@ def test_update_validates_fields_and_increments_version() -> None:
     assert agent.max_steps == 20
     assert agent.temperature == 0
     assert agent.version == 2
+
+
+def test_agent_validates_assigned_tool_names() -> None:
+    agent = create_agent(tool_names=("calculator", "search_logs"))
+    assert agent.tool_names == ("calculator", "search_logs")
+
+    with pytest.raises(AgentValidationError):
+        create_agent(tool_names=("calculator", "calculator"))
+    with pytest.raises(AgentValidationError):
+        create_agent(tool_names=("Invalid Tool",))

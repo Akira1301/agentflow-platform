@@ -15,6 +15,7 @@ class AgentCreate(BaseModel):
     temperature: float = Field(default=0.7, ge=0, le=2)
     max_steps: int = Field(default=10, ge=1, le=50)
     timeout_seconds: int = Field(default=300, ge=5, le=3600)
+    tool_names: tuple[str, ...] = ()
 
     @field_validator("name")
     @classmethod
@@ -34,6 +35,7 @@ class AgentUpdate(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_steps: int | None = Field(default=None, ge=1, le=50)
     timeout_seconds: int | None = Field(default=None, ge=5, le=3600)
+    tool_names: tuple[str, ...] | None = None
 
     @field_validator("name")
     @classmethod
@@ -70,6 +72,7 @@ class AgentResponse(BaseModel):
     temperature: float
     max_steps: int
     timeout_seconds: int
+    tool_names: tuple[str, ...]
     status: AgentStatus
     version: int
     created_at: datetime

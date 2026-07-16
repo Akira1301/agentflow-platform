@@ -32,6 +32,7 @@ class AgentService:
         temperature: float,
         max_steps: int,
         timeout_seconds: int,
+        tool_names: tuple[str, ...] = (),
     ) -> Agent:
         agent = Agent.create(
             name=name,
@@ -41,6 +42,7 @@ class AgentService:
             temperature=temperature,
             max_steps=max_steps,
             timeout_seconds=timeout_seconds,
+            tool_names=tool_names,
         )
         async with self._unit_of_work as unit_of_work:
             await unit_of_work.agents.add(agent)
@@ -76,6 +78,7 @@ class AgentService:
         temperature: float | None = None,
         max_steps: int | None = None,
         timeout_seconds: int | None = None,
+        tool_names: tuple[str, ...] | None = None,
     ) -> Agent:
         async with self._unit_of_work as unit_of_work:
             agent = await self._get_or_raise(unit_of_work, agent_id)
@@ -88,6 +91,7 @@ class AgentService:
                 temperature=temperature,
                 max_steps=max_steps,
                 timeout_seconds=timeout_seconds,
+                tool_names=tool_names,
             )
             await unit_of_work.agents.update(agent, expected_version=expected_version)
             await unit_of_work.commit()

@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, DateTime, Enum, Float, Integer, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agentflow.agents.domain.entity import AgentStatus
@@ -34,6 +35,7 @@ class AgentModel(Base):
     temperature: Mapped[float] = mapped_column(Float, nullable=False)
     max_steps: Mapped[int] = mapped_column(Integer, nullable=False)
     timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    tool_names: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     status: Mapped[AgentStatus] = mapped_column(
         Enum(
             AgentStatus,

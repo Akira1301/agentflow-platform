@@ -8,6 +8,13 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from agentflow.agents.infrastructure.models import AgentModel  # noqa: F401
 from agentflow.core.config import get_settings
 from agentflow.infrastructure.database.base import Base
+from agentflow.knowledge.infrastructure.models import (  # noqa: F401
+    DocumentChunkModel,
+    DocumentModel,
+    KnowledgeBaseModel,
+)
+from agentflow.runs.infrastructure.models import RunModel, RunStepModel  # noqa: F401
+from agentflow.tools.models import ToolCallModel  # noqa: F401
 
 config = context.config
 
