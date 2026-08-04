@@ -1,15 +1,19 @@
 # AgentFlow Platform
 
-Business API endpoints require `Authorization: Bearer <token>`. Configure the token
-with `AGENTFLOW_API_ACCESS_TOKEN`; `/health`, `/ready` and `/metrics` remain public.
+Для обращения к бизнес-методам API требуется заголовок
+`Authorization: Bearer <token>`. Токен задаётся через
+`AGENTFLOW_API_ACCESS_TOKEN`; endpoints `/health`, `/ready` и `/metrics` остаются
+публичными.
 
-Workflow reliability uses a Run-wide remaining timeout budget, per-node timeout,
-bounded retries with exponential backoff and jitter, LLM/tool circuit breakers,
-step and tool-call limits, and a cumulative token budget. The worker scans stale
-`running` Runs and republishes recovery commands through the transactional outbox.
-On restart, completed `RunStep.output` records are used as checkpoints; an incomplete
-non-idempotent tool call is never repeated. Worker shutdown waits for the configured
-grace period and rewinds an unfinished Kafka message before exit.
+Надёжность выполнения workflow обеспечивают общий бюджет времени Run, timeout
+отдельных узлов, ограниченные повторы с exponential backoff и jitter, circuit
+breaker для LLM и инструментов, лимиты шагов и вызовов инструментов, а также общий
+бюджет токенов. Worker находит зависшие Run в статусе `running` и повторно создаёт
+команды восстановления через transactional outbox. После перезапуска результаты
+завершённых шагов из `RunStep.output` используются как checkpoints, а незавершённый
+неидемпотентный вызов инструмента не запускается повторно. При остановке worker
+ожидает завершения обработки в пределах настроенного grace period и возвращает
+незавершённое Kafka-сообщение для повторной доставки.
 
 Backend-платформа для создания и выполнения многошаговых AI-агентов. На текущем
 этапе API работает как модульный монолит, а LangGraph workflow выполняются
@@ -604,8 +608,8 @@ API возвращает HTTP 409 с кодом `version_conflict`.
 ```json
 {
   "name": "Research agent",
-  "description": "Searches internal documentation",
-  "system_prompt": "Answer with sources",
+  "description": "Ищет информацию во внутренней документации",
+  "system_prompt": "Отвечай на вопрос и указывай источники",
   "model": "gpt-4o-mini",
   "temperature": 0.4,
   "max_steps": 10,
