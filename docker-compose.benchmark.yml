@@ -1,0 +1,81 @@
+services:
+  app:
+    environment:
+      AGENTFLOW_LLM_PROVIDER: openai_compatible
+      AGENTFLOW_LLM_BASE_URL: http://benchmark-llm:8080/v1
+      AGENTFLOW_LLM_API_KEY: benchmark-only-key
+      AGENTFLOW_LLM_MAX_RETRIES: ${BENCHMARK_LLM_MAX_RETRIES:-2}
+      AGENTFLOW_OTEL_ENABLED: "false"
+      AGENTFLOW_READONLY_SQL_STATEMENT_TIMEOUT_SECONDS: ${BENCHMARK_SQL_TIMEOUT_SECONDS:-0.1}
+      AGENTFLOW_READONLY_SQL_CONNECTIONS: >-
+        {"main":{"database_url":"postgresql+asyncpg://agentflow_readonly:agentflow_readonly@postgres:5432/agentflow?ssl=disable","allowed_schemas":["public","pg_catalog"],"allowed_tables":["public.agents","public.runs","public.run_steps"],"allowed_functions":["avg","count","date_trunc","max","min","sum","pg_sleep"],"sensitive_columns":["api_key","authorization","password","secret","system_prompt","token"]}}
+    depends_on:
+      benchmark-llm:
+        condition: service_healthy
+
+  worker:
+    environment:
+      AGENTFLOW_LLM_PROVIDER: openai_compatible
+      AGENTFLOW_LLM_BASE_URL: http://benchmark-llm:8080/v1
+      AGENTFLOW_LLM_API_KEY: benchmark-only-key
+      AGENTFLOW_LLM_MAX_RETRIES: ${BENCHMARK_LLM_MAX_RETRIES:-2}
+      AGENTFLOW_OTEL_ENABLED: "false"
+      AGENTFLOW_READONLY_SQL_STATEMENT_TIMEOUT_SECONDS: ${BENCHMARK_SQL_TIMEOUT_SECONDS:-0.1}
+      AGENTFLOW_READONLY_SQL_CONNECTIONS: >-
+        {"main":{"database_url":"postgresql+asyncpg://agentflow_readonly:agentflow_readonly@postgres:5432/agentflow?ssl=disable","allowed_schemas":["public","pg_catalog"],"allowed_tables":["public.agents","public.runs","public.run_steps"],"allowed_functions":["avg","count","date_trunc","max","min","sum","pg_sleep"],"sensitive_columns":["api_key","authorization","password","secret","system_prompt","token"]}}
+    depends_on:
+      benchmark-llm:
+        condition: service_healthy
+
+  benchmark-llm:
+    build:
+      context: .
+      target: runtime
+    command: python /loadtests/mock_llm.py
+    environment:
+      BENCHMARK_LLM_DELAY_SECONDS: ${BENCHMARK_LLM_DELAY_SECONDS:-2}
+    volumes:
+      - ./loadtests:/loadtests:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')",
+        ]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  outbox-publisher:
+    environment:
+      AGENTFLOW_OTEL_ENABLED: "false"
+
+  analytics-worker:
+    environment:
+      AGENTFLOW_OTEL_ENABLED: "false"
+
+  k6:
+    image: grafana/k6:1.7.1
+    profiles: [benchmark]
+    environment:
+      BASE_URL: http://app:8000
+      PROMETHEUS_URL: http://prometheus:9090
+      API_TOKEN: ${AGENTFLOW_API_ACCESS_TOKEN:-development-api-token}
+    volumes:
+      - ./loadtests/k6:/scripts:ro
+      - ./benchmark-output:/output
+    depends_on:
+      app:
+        condition: service_started
+      prometheus:
+        condition: service_started
+
+  benchmark-control:
+    build:
+      context: .
+      target: runtime
+    profiles: [benchmark]
+    volumes:
+      - ./loadtests:/loadtests:ro

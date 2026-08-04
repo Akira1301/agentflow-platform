@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Mapping
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -39,9 +40,11 @@ def _error_response(
     status_code: int,
     code: str,
     message: str,
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
+        headers=headers,
         content={
             "error": {
                 "code": code,
@@ -198,6 +201,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=exc.status_code,
             code="http_error",
             message=str(exc.detail),
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

@@ -1,6 +1,9 @@
 from typing import Any
 
+import pytest
+
 from agentflow.knowledge.application.service import KnowledgeService
+from agentflow.knowledge.domain.errors import KnowledgeIndexingError
 from agentflow.knowledge.embeddings.mock import MockEmbeddingProvider
 from agentflow.knowledge.processing import TextDocumentProcessor
 from agentflow.knowledge.vector_store import (
@@ -107,3 +110,27 @@ async def test_deleting_document_removes_vectors() -> None:
 
     assert vector_store.deleted_documents
     assert await unit_of_work.documents.get(uploaded.document.id) is None
+
+
+async def test_failed_collection_creation_does_not_persist_knowledge_base() -> None:
+    class FailingVectorStore(FakeVectorStore):
+        async def ensure_collection(self, name: str, *, dimension: int) -> None:
+            raise KnowledgeIndexingError("Qdrant unavailable")
+
+    unit_of_work = InMemoryKnowledgeUnitOfWork()
+    service = KnowledgeService(
+        unit_of_work,
+        TextDocumentProcessor(
+            chunk_size=20, chunk_overlap=2, max_upload_bytes=10_000
+        ),
+        embedding_provider=MockEmbeddingProvider(dimension=8),
+        vector_store=FailingVectorStore(),
+    )
+
+    with pytest.raises(KnowledgeIndexingError):
+        await service.create_knowledge_base(
+            name="Docs", description="", embedding_model="mock"
+        )
+
+    _, count = await unit_of_work.knowledge_bases.list(offset=0, limit=10)
+    assert count == 0

@@ -4,6 +4,8 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from agentflow.knowledge.application.search import KnowledgeSearchHit
+from agentflow.knowledge.domain.errors import KnowledgeIndexingError
+from agentflow.tools.exceptions import ToolTransientError
 
 
 class SearchKnowledgeInput(BaseModel):
@@ -67,13 +69,18 @@ class SearchKnowledgeTool:
         self._backend = backend
 
     async def execute(self, parameters: SearchKnowledgeInput) -> SearchKnowledgeOutput:
-        results = await self._backend.search(
-            knowledge_base_id=parameters.knowledge_base_id,
-            query=parameters.query,
-            metadata_filters=parameters.metadata_filters,
-            top_k=parameters.top_k,
-            score_threshold=parameters.score_threshold,
-        )
+        try:
+            results = await self._backend.search(
+                knowledge_base_id=parameters.knowledge_base_id,
+                query=parameters.query,
+                metadata_filters=parameters.metadata_filters,
+                top_k=parameters.top_k,
+                score_threshold=parameters.score_threshold,
+            )
+        except KnowledgeIndexingError as error:
+            raise ToolTransientError(
+                "Knowledge search is temporarily unavailable"
+            ) from error
         return SearchKnowledgeOutput(
             results=[
                 SearchKnowledgeHit(

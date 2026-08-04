@@ -1,13 +1,22 @@
 from fastapi import FastAPI
+from httpx import AsyncClient
 
 
 def test_application_registers_builtin_tools(app: FastAPI) -> None:
     assert [tool.name for tool in app.state.tool_registry.list()] == [
         "calculator",
+        "execute_readonly_sql",
         "query_metrics",
         "search_knowledge",
         "search_logs",
     ]
+
+
+async def test_business_api_requires_bearer_token(client: AsyncClient) -> None:
+    response = await client.get("/agents", headers={"Authorization": ""})
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
 
 
 async def test_lifespan_closes_database(app: FastAPI) -> None:

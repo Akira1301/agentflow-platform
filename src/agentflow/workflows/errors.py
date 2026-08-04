@@ -14,6 +14,22 @@ class WorkflowTimedOutError(WorkflowError):
     pass
 
 
+class WorkflowNodeTimedOutError(WorkflowError):
+    retryable = True
+
+
+class WorkflowTokenBudgetExceededError(WorkflowError):
+    retryable = False
+
+
+class WorkflowUnsafeResumeError(WorkflowError):
+    retryable = False
+
+
+class WorkflowCancelledError(WorkflowError):
+    retryable = False
+
+
 class WorkflowStateError(WorkflowError):
     pass
 

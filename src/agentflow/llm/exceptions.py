@@ -48,3 +48,8 @@ class LLMStructuredOutputError(LLMResponseError):
 
 class MockLLMResponseExhaustedError(LLMProviderError):
     pass
+
+
+class LLMCircuitOpenError(LLMProviderError):
+    def __init__(self) -> None:
+        super().__init__("LLM circuit breaker is open", retryable=True)

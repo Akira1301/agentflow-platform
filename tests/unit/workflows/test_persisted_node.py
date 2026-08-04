@@ -4,7 +4,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from agentflow.runs.domain.entities import RunStatus, RunStep
-from agentflow.workflows.errors import WorkflowMaxStepsExceededError
+from agentflow.workflows.errors import (
+    WorkflowCancelledError,
+    WorkflowMaxStepsExceededError,
+)
 from agentflow.workflows.graph import PersistedWorkflowNode
 from agentflow.workflows.persistence import WorkflowRunContext
 from agentflow.workflows.state import WorkflowState
@@ -13,6 +16,7 @@ from agentflow.workflows.state import WorkflowState
 class PersistenceSpy:
     def __init__(self) -> None:
         self.steps: list[RunStep] = []
+        self.cancelled = False
 
     async def start_step(
         self, *, run_id: UUID, node_name: str, input: dict[str, object]
@@ -38,19 +42,45 @@ class PersistenceSpy:
     async def load_run_context(self, run_id: UUID) -> WorkflowRunContext:
         raise NotImplementedError
 
-    async def mark_running(self, run_id: UUID) -> None:
+    async def load_steps(self, run_id: UUID) -> tuple[RunStep, ...]:
+        return tuple(deepcopy(self.steps))
+
+    async def is_cancelled(self, run_id: UUID) -> bool:
+        return self.cancelled
+
+    async def mark_running(
+        self, run_id: UUID, *, correlation_id: UUID, causation_id: UUID | None
+    ) -> None:
         raise NotImplementedError
 
-    async def mark_completed(self, run_id: UUID, *, result: dict[str, object]) -> None:
+    async def mark_completed(
+        self,
+        run_id: UUID,
+        *,
+        result: dict[str, object],
+        correlation_id: UUID,
+        causation_id: UUID | None,
+    ) -> None:
         raise NotImplementedError
 
-    async def mark_failed(self, run_id: UUID, *, error: str) -> None:
+    async def mark_failed(
+        self,
+        run_id: UUID,
+        *,
+        error: str,
+        correlation_id: UUID,
+        causation_id: UUID | None,
+    ) -> None:
         raise NotImplementedError
 
-    async def mark_timed_out(self, run_id: UUID) -> None:
+    async def mark_timed_out(
+        self, run_id: UUID, *, correlation_id: UUID, causation_id: UUID | None
+    ) -> None:
         raise NotImplementedError
 
-    async def mark_waiting_for_user(self, run_id: UUID) -> None:
+    async def mark_waiting_for_user(
+        self, run_id: UUID, *, correlation_id: UUID, causation_id: UUID | None
+    ) -> None:
         raise NotImplementedError
 
 
@@ -72,6 +102,8 @@ def state(*, current_step: int = 0, max_steps: int = 4) -> WorkflowState:
         tool_result=None,
         tool_call_count=0,
         max_tool_calls=3,
+        tokens_used=0,
+        token_budget=1000,
     )
 
 
@@ -89,6 +121,21 @@ async def test_persisted_node_saves_successful_step() -> None:
     assert persistence.steps[0].status.value == "completed"
 
 
+async def test_cancelled_run_stops_before_starting_next_node() -> None:
+    persistence = PersistenceSpy()
+    persistence.cancelled = True
+
+    async def node(_: WorkflowState) -> dict[str, object]:
+        raise AssertionError("cancelled node must not execute")
+
+    with pytest.raises(WorkflowCancelledError):
+        await PersistedWorkflowNode(
+            node_name="test", node=node, persistence=persistence
+        )(state())
+
+    assert persistence.steps == []
+
+
 async def test_persisted_node_saves_failed_step() -> None:
     persistence = PersistenceSpy()
 
@@ -101,7 +148,7 @@ async def test_persisted_node_saves_failed_step() -> None:
         )(state())
 
     assert persistence.steps[0].status.value == "failed"
-    assert persistence.steps[0].error == "broken"
+    assert persistence.steps[0].error == "Node execution failed (RuntimeError)"
 
 
 async def test_persisted_node_checks_max_steps_before_start() -> None:

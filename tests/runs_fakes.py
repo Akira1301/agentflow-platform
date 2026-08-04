@@ -1,9 +1,11 @@
 from copy import deepcopy
 from uuid import UUID
 
+from agentflow.messaging.outbox import OutboxEvent
 from agentflow.runs.domain.entities import Run, RunStep
 from agentflow.runs.domain.errors import RunVersionConflictError
 from agentflow.runs.domain.repository import AgentRunConfiguration
+from agentflow.runs.events import RunStreamEvent
 
 
 class InMemoryAgentRunConfigurationRepository:
@@ -57,11 +59,29 @@ class InMemoryRunStepRepository:
         return tuple(deepcopy(steps))
 
 
+class InMemoryOutboxRepository:
+    def __init__(self) -> None:
+        self.items: list[OutboxEvent] = []
+
+    async def add(self, event: OutboxEvent) -> None:
+        self.items.append(deepcopy(event))
+
+
+class InMemoryRunStreamEventRepository:
+    def __init__(self) -> None:
+        self.items: list[RunStreamEvent] = []
+
+    async def add(self, event: RunStreamEvent) -> None:
+        self.items.append(deepcopy(event))
+
+
 class InMemoryRunUnitOfWork:
     def __init__(self) -> None:
         self.agent_configurations = InMemoryAgentRunConfigurationRepository()
         self.runs = InMemoryRunRepository()
         self.steps = InMemoryRunStepRepository()
+        self.outbox = InMemoryOutboxRepository()
+        self.events = InMemoryRunStreamEventRepository()
 
     async def __aenter__(self) -> "InMemoryRunUnitOfWork":
         return self

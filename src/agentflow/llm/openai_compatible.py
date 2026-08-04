@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
+from agentflow.core.reliability import RetryPolicy
 from agentflow.llm.exceptions import (
     LLMAuthenticationError,
     LLMConnectionError,
@@ -26,6 +27,7 @@ from agentflow.llm.models import (
     StructuredModel,
     TokenUsage,
 )
+from agentflow.observability.metrics import RETRIES
 
 TRANSIENT_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
 
@@ -40,6 +42,7 @@ class OpenAICompatibleLLMProvider:
         timeout_seconds: float,
         max_retries: int,
         retry_base_delay_seconds: float,
+        retry_jitter_ratio: float = 0.2,
         client: httpx.AsyncClient | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = perf_counter,
@@ -50,6 +53,12 @@ class OpenAICompatibleLLMProvider:
         self._timeout = timeout_seconds
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay_seconds
+        self._retry_policy = RetryPolicy(
+            max_retries=max_retries,
+            base_delay_seconds=retry_base_delay_seconds,
+            max_delay_seconds=max(retry_base_delay_seconds, timeout_seconds),
+            jitter_ratio=retry_jitter_ratio,
+        )
         self._sleep = sleep
         self._clock = clock
         self._owns_client = client is None
@@ -115,7 +124,8 @@ class OpenAICompatibleLLMProvider:
             except LLMProviderError as exc:
                 if not exc.retryable or attempt == self._max_retries:
                     raise
-                delay = self._retry_base_delay * (2**attempt)
+                RETRIES.labels(component="llm").inc()
+                delay = self._retry_policy.delay(attempt + 1)
                 await self._sleep(delay)
         raise AssertionError("Retry loop exited unexpectedly")
 

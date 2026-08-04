@@ -2,7 +2,17 @@ import json
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 
 from agentflow.knowledge.api.dependencies import get_knowledge_service
 from agentflow.knowledge.api.schemas import (
@@ -78,11 +88,14 @@ async def delete_knowledge_base(knowledge_base_id: UUID, service: Service) -> Re
 async def upload_document(
     knowledge_base_id: UUID,
     service: Service,
+    request: Request,
     file: Annotated[UploadFile, File()],
     metadata: Annotated[str, Form()] = "{}",
 ) -> DocumentResponse:
     parsed_metadata = _parse_metadata(metadata)
-    content = await file.read()
+    content = await _read_limited_upload(
+        file, request.app.state.settings.knowledge_max_upload_bytes
+    )
     result = await service.upload_document(
         knowledge_base_id,
         filename=file.filename or "",
@@ -165,3 +178,15 @@ def _parse_metadata(value: str) -> dict[str, Any]:
     if not isinstance(metadata, dict):
         raise KnowledgeValidationError("Document metadata must be a JSON object")
     return metadata
+
+
+async def _read_limited_upload(file: UploadFile, max_bytes: int) -> bytes:
+    content = bytearray()
+    while len(content) <= max_bytes:
+        chunk = await file.read(min(64 * 1024, max_bytes + 1 - len(content)))
+        if not chunk:
+            return bytes(content)
+        content.extend(chunk)
+    raise KnowledgeValidationError(
+        f"Document exceeds the maximum upload size of {max_bytes} bytes"
+    )

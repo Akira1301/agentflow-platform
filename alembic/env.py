@@ -13,6 +13,10 @@ from agentflow.knowledge.infrastructure.models import (  # noqa: F401
     DocumentModel,
     KnowledgeBaseModel,
 )
+from agentflow.messaging.models import OutboxEventModel  # noqa: F401
+from agentflow.runs.infrastructure.event_models import (  # noqa: F401
+    RunStreamEventModel,
+)
 from agentflow.runs.infrastructure.models import RunModel, RunStepModel  # noqa: F401
 from agentflow.tools.models import ToolCallModel  # noqa: F401
 

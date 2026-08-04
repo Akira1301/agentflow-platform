@@ -28,3 +28,5 @@ class WorkflowState(TypedDict):
     tool_result: str | None
     tool_call_count: int
     max_tool_calls: int
+    tokens_used: int
+    token_budget: int

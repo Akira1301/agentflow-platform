@@ -1,8 +1,19 @@
 # AgentFlow Platform
 
+Business API endpoints require `Authorization: Bearer <token>`. Configure the token
+with `AGENTFLOW_API_ACCESS_TOKEN`; `/health`, `/ready` and `/metrics` remain public.
+
+Workflow reliability uses a Run-wide remaining timeout budget, per-node timeout,
+bounded retries with exponential backoff and jitter, LLM/tool circuit breakers,
+step and tool-call limits, and a cumulative token budget. The worker scans stale
+`running` Runs and republishes recovery commands through the transactional outbox.
+On restart, completed `RunStep.output` records are used as checkpoints; an incomplete
+non-idempotent tool call is never repeated. Worker shutdown waits for the configured
+grace period and rewinds an unfinished Kafka message before exit.
+
 Backend-платформа для создания и выполнения многошаговых AI-агентов. На текущем
-этапе это HTTP-каркас модульного монолита с асинхронным PostgreSQL-слоем и
-миграциями Alembic.
+этапе API работает как модульный монолит, а LangGraph workflow выполняются
+отдельным worker через Kafka. Состояние запусков хранится в PostgreSQL.
 
 ## Требования
 
@@ -17,7 +28,8 @@ docker compose exec app alembic upgrade head
 ```
 
 API доступен на `http://localhost:8000`, Swagger UI — на
-`http://localhost:8000/docs`.
+`http://localhost:8000/docs`. Compose также запускает `worker`, `outbox-publisher`,
+`analytics-worker`, Kafka, PostgreSQL, Redis, Qdrant и ClickHouse.
 
 - `GET /health` — процесс приложения работает;
 - `GET /ready` — приложение может выполнить запрос к PostgreSQL.
@@ -36,9 +48,15 @@ python -m venv .venv
 # Linux/macOS: source .venv/bin/activate
 python -m pip install -e ".[dev]"
 copy .env.example .env  # Linux/macOS: cp .env.example .env
-docker compose up postgres -d
+docker compose up postgres qdrant kafka redis clickhouse -d
 alembic upgrade head
 uvicorn main:app --app-dir src --reload
+# В отдельном терминале:
+python -m agentflow.worker
+# И ещё в одном терминале:
+python -m agentflow.outbox_publisher
+# И ещё в одном терминале:
+python -m agentflow.analytics_worker
 ```
 
 Все настройки читаются из переменных окружения с префиксом `AGENTFLOW_`.
@@ -108,7 +126,7 @@ Integration test выполняет реальный `SELECT 1` через engin
 `agentflow_test`. Если volume существовал раньше, создайте ее один раз:
 
 ```bash
-docker compose up postgres -d
+docker compose up -d postgres qdrant kafka
 docker compose exec postgres createdb -U agentflow agentflow_test
 ```
 
@@ -116,14 +134,16 @@ docker compose exec postgres createdb -U agentflow agentflow_test
 
 ```bash
 # Linux/macOS
-AGENTFLOW_TEST_DATABASE_URL=postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow_test?ssl=disable pytest -m integration
+AGENTFLOW_TEST_DATABASE_URL=postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow_test?ssl=disable AGENTFLOW_KAFKA_BOOTSTRAP_SERVERS=localhost:9092 pytest -m integration
 
 # PowerShell
 $env:AGENTFLOW_TEST_DATABASE_URL="postgresql+asyncpg://agentflow:agentflow@localhost:5432/agentflow_test?ssl=disable"
+$env:AGENTFLOW_KAFKA_BOOTSTRAP_SERVERS="localhost:9092"
 pytest -m integration
 ```
 
-Без `AGENTFLOW_TEST_DATABASE_URL` integration test корректно пропускается.
+Без URL соответствующей инфраструктуры PostgreSQL/Kafka integration-тесты
+корректно пропускаются.
 
 Тот же тест можно полностью изолированно выполнить в Docker, без подключения к
 проброшенному порту PostgreSQL с хоста:
@@ -136,9 +156,9 @@ make test-integration-docker
 ## Запуски агентов
 
 Run можно создать только для существующего Agent в статусе `active`. Создание
-пока только сохраняет запись со статусом `queued`: Kafka, worker и выполнение
-workflow в этом модуле не используются. Значение `max_steps` копируется из
-конфигурации Agent на момент создания запуска.
+сохраняет запись со статусом `queued` и публикует команду
+`agent.run.requested`. Значение `max_steps` копируется из конфигурации Agent на
+момент создания запуска.
 
 Endpoints:
 
@@ -171,6 +191,137 @@ Endpoints:
 состояния изменять нельзя. RunStep имеет отдельный жизненный цикл `pending` →
 `running` → `completed|failed` и уникальные в пределах Run sequence number и
 idempotency key.
+
+## Kafka и worker
+
+API не выполняет LangGraph workflow внутри HTTP-запроса. Создание Run и команды
+`agent.run.requested` происходит одной транзакцией PostgreSQL: команда сначала
+попадает в `outbox_events`. Отдельный процесс `agentflow.outbox_publisher`
+публикует её в Kafka, а `agentflow.worker`:
+
+1. читает `agent.run.requested`;
+2. переводит Run из `queued` в `running`;
+3. сохраняет `agent.run.started` в transactional outbox;
+4. выполняет существующий `WorkflowExecutionService`;
+5. сохраняет итоговый статус и соответствующее событие outbox одной транзакцией.
+
+Publisher выбирает готовые записи короткими пачками через `FOR UPDATE SKIP LOCKED`,
+поэтому несколько экземпляров не забирают одну запись одновременно. После успешной
+отправки запись получает статус `published`; ошибка увеличивает `retry_count` и
+откладывает следующую попытку с exponential backoff. Записи `processing` со старым
+`locked_at` автоматически возвращаются в обработку.
+
+Публикация имеет семантику at-least-once: сбой между отправкой в Kafka и отметкой
+`published` может дать повторную доставку. `outbox_events.id` используется как
+стабильный `event_id`, чтобы consumers могли дедуплицировать событие. Прямого dual
+write между PostgreSQL и Kafka в API и workflow нет.
+
+События завершения имеют типы `agent.run.completed`, `agent.run.failed`,
+`agent.run.timed_out`, `agent.run.cancelled` и `agent.run.waiting_for_user`.
+Каждое сообщение содержит `schema_version`, `event_id`, `correlation_id`,
+`causation_id`, время и типизированный payload.
+
+Consumer работает с `enable_auto_commit=false`. Offset подтверждается вручную
+только после безопасного завершения обработки или успешной публикации
+необрабатываемого сообщения в `agent.run.requested.dlq`. Повторная доставка Run
+в терминальном статусе не запускает workflow заново; итоговое событие безопасно
+публикуется повторно. Run в `running` может продолжить обработку после рестарта
+worker.
+
+Основные настройки:
+
+```env
+AGENTFLOW_KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+AGENTFLOW_KAFKA_CLIENT_ID=agentflow-api
+AGENTFLOW_KAFKA_CONSUMER_GROUP=agentflow-worker
+AGENTFLOW_KAFKA_RUN_REQUESTED_TOPIC=agent.run.requested
+AGENTFLOW_KAFKA_RUN_EVENTS_TOPIC=agent.run.events
+AGENTFLOW_KAFKA_DEAD_LETTER_TOPIC=agent.run.requested.dlq
+AGENTFLOW_KAFKA_MAX_POLL_INTERVAL_SECONDS=3700
+AGENTFLOW_OUTBOX_BATCH_SIZE=100
+AGENTFLOW_OUTBOX_POLL_INTERVAL_SECONDS=1
+AGENTFLOW_OUTBOX_RETRY_BASE_DELAY_SECONDS=1
+AGENTFLOW_OUTBOX_RETRY_MAX_DELAY_SECONDS=300
+AGENTFLOW_OUTBOX_LOCK_TIMEOUT_SECONDS=300
+```
+
+Полезные команды:
+
+```bash
+make worker
+make logs-worker
+make outbox-publisher
+make logs-outbox
+make kafka-topics
+```
+
+## Redis coordination
+
+Redis используется только как временный координационный слой для worker:
+
+- lock по `run_id` создаётся с owner token и TTL;
+- Lua-операции продлевают и освобождают lock только при совпадении owner token;
+- heartbeat продлевает lock во время длительного workflow;
+- обработанные Kafka `event_id` сохраняются с TTL для дедупликации;
+- cancel endpoint устанавливает короткоживущий cancellation flag после фиксации
+  статуса в PostgreSQL.
+
+Полное состояние workflow в Redis не хранится. PostgreSQL остаётся источником истины.
+При временной недоступности Redis отмена всё равно сохраняется в PostgreSQL, а worker
+продолжает работу с PostgreSQL safeguards и пишет предупреждение в лог.
+
+```env
+AGENTFLOW_REDIS_URL=redis://localhost:6379/0
+AGENTFLOW_REDIS_RUN_LOCK_TTL_SECONDS=30
+AGENTFLOW_REDIS_LOCK_HEARTBEAT_SECONDS=10
+AGENTFLOW_REDIS_IDEMPOTENCY_TTL_SECONDS=604800
+AGENTFLOW_REDIS_CANCELLATION_TTL_SECONDS=86400
+```
+
+```bash
+make logs-redis
+make redis-cli
+```
+
+## ClickHouse analytics
+
+События LLM-вызовов, инструментов, завершения и ошибки Run, а также завершения
+workflow steps поступают через Kafka в отдельный `analytics-worker`. Consumer собирает
+batch, повторяет временно неуспешные вставки с exponential backoff и только после
+успешной записи вручную подтверждает Kafka offsets.
+
+Таблицы `llm_calls`, `tool_calls`, `run_events` и `workflow_step_events` используют
+`ReplacingMergeTree` с ключом `event_id`. Запросы читают их через `FINAL`, поэтому
+повторная доставка одного Kafka-события не меняет агрегаты.
+
+Endpoints:
+
+- `GET /api/v1/analytics/overview` — success rate, средняя и p95 длительность,
+  среднее количество шагов;
+- `GET /api/v1/analytics/llm` — token usage и estimated cost по моделям;
+- `GET /api/v1/analytics/tools` — количество и процент ошибок инструментов.
+
+```env
+AGENTFLOW_CLICKHOUSE_URL=http://localhost:8123
+AGENTFLOW_CLICKHOUSE_DATABASE=agentflow_analytics
+AGENTFLOW_CLICKHOUSE_USERNAME=agentflow
+AGENTFLOW_CLICKHOUSE_PASSWORD=agentflow
+AGENTFLOW_KAFKA_ANALYTICS_TOPIC=agent.analytics.events
+AGENTFLOW_ANALYTICS_BATCH_SIZE=100
+AGENTFLOW_ANALYTICS_BATCH_WAIT_SECONDS=1
+AGENTFLOW_ANALYTICS_MAX_RETRIES=3
+AGENTFLOW_ANALYTICS_INPUT_COST_PER_MILLION_TOKENS=0
+AGENTFLOW_ANALYTICS_OUTPUT_COST_PER_MILLION_TOKENS=0
+```
+
+Стоимость токенов задаётся для используемого тарифа через две последние переменные.
+При нулевых значениях события сохраняются с `estimated_cost=0`.
+
+```bash
+make analytics-worker
+make logs-analytics
+make logs-clickhouse
+```
 
 ## LLM providers
 
@@ -247,7 +398,7 @@ deadline — в `timed_out`.
 `AGENTFLOW_WORKFLOW_TOOL_RESULT_MAX_CHARS`. Общий лимит вызовов задается через
 `AGENTFLOW_WORKFLOW_MAX_TOOL_CALLS`.
 
-Пока workflow вызывается напрямую, без Kafka:
+Для unit/integration-тестов возможность прямого вызова сохранена:
 
 ```python
 service = WorkflowExecutionService(
@@ -259,8 +410,9 @@ answer = await service.execute(run_id)
 ```
 
 Собранный сервис также доступен в composition root как
-`app.state.workflow_service`. Для запуска Run должен находиться в `queued`, а
-связанный Agent — в `active`.
+`app.state.workflow_service`. В штатном API-потоке его вызывает только worker.
+Для прямого запуска Run должен находиться в `queued`, а связанный Agent — в
+`active`.
 
 ## Базы знаний
 
@@ -304,6 +456,121 @@ AGENTFLOW_QDRANT_URL=http://localhost:6333
 Для OpenAI-compatible embeddings задайте provider `openai_compatible`, API key,
 реальный model в `KnowledgeBase.embedding_model` и соответствующую размерность
 vectors. Локальный mock provider не выполняет сетевых запросов.
+
+## Безопасные read-only SQL-запросы
+
+Встроенный инструмент `execute_readonly_sql` принимает `connection_alias`, один
+PostgreSQL `SELECT` и `max_rows`. Инструмент регистрируется в API и worker, но агент
+сможет вызвать его только после явного назначения имени инструмента в `tool_names`.
+
+SQL разбирается `sqlglot` в PostgreSQL AST. Проверка отклоняет несколько statements,
+DML/DDL, data-modifying CTE, `SELECT INTO`, locks, команды и обращение к таблицам вне
+allowlist. Все реальные таблицы должны быть schema-qualified. Запрос дополнительно
+выполняется внутри `SET TRANSACTION READ ONLY`, под Compose-пользователем
+`agentflow_readonly`, со statement timeout и внешним timeout ToolRegistry.
+
+Конфигурация aliases задаётся JSON-объектом:
+
+```env
+AGENTFLOW_READONLY_SQL_CONNECTIONS={"main":{"database_url":"postgresql+asyncpg://agentflow_readonly:change-me@localhost:5432/agentflow?ssl=disable","allowed_schemas":["public"],"allowed_tables":["public.agents","public.runs"],"allowed_functions":["avg","count","date_trunc","max","min","sum"],"sensitive_columns":["password","secret","token","system_prompt"]}}
+AGENTFLOW_READONLY_SQL_STATEMENT_TIMEOUT_SECONDS=5
+AGENTFLOW_READONLY_SQL_MAX_ROWS=200
+AGENTFLOW_READONLY_SQL_MAX_RESULT_BYTES=262144
+```
+
+Лимит строк применяется поверх пользовательского `max_rows`; превышение определяется
+запросом одной дополнительной строки и отражается в `truncated`. Перед возвратом
+маскируются чувствительные колонки и вложенные поля. Слишком большой JSON-результат
+отклоняется целиком. Audit log содержит alias, SHA-256 fingerprint запроса, таблицы,
+статус, длительность и количество строк, но не SQL и не значения результата. В
+обычных ToolCall-логах и persistence поле `query` также заменяется на `***`.
+
+## Поток событий Run (SSE)
+
+Endpoint `GET /api/v1/runs/{run_id}/stream` передаёт сохранённые события выполнения
+в формате Server-Sent Events. Доступ защищён общим Bearer-токеном; поскольку в
+проекте пока нет пользователей и ownership-модели, токен авторизует доверенного
+клиента платформы, а endpoint дополнительно проверяет существование Run.
+
+```bash
+curl -N \
+  -H "Authorization: Bearer development-sse-token" \
+  http://localhost:8000/api/v1/runs/00000000-0000-0000-0000-000000000000/stream
+```
+
+При переподключении клиент передаёт ID последнего полученного события:
+
+```bash
+curl -N \
+  -H "Authorization: Bearer development-sse-token" \
+  -H "Last-Event-ID: 42" \
+  http://localhost:8000/api/v1/runs/00000000-0000-0000-0000-000000000000/stream
+```
+
+События сохраняются в PostgreSQL и читаются асинхронно небольшими batch. Поток
+посылает heartbeat-комментарии, закрывается после terminal event или отключения
+клиента и ограничивает число одновременных соединений на экземпляр API. В SSE не
+попадают prompts, messages, входные данные шагов, rationale, chain-of-thought и
+тексты внутренних ошибок. Результаты tools уже проходят существующее маскирование.
+
+Настройки:
+
+```env
+AGENTFLOW_SSE_ACCESS_TOKEN=change-me
+AGENTFLOW_SSE_MAX_CONNECTIONS=100
+AGENTFLOW_SSE_HEARTBEAT_SECONDS=15
+AGENTFLOW_SSE_POLL_INTERVAL_SECONDS=0.5
+AGENTFLOW_SSE_BATCH_SIZE=100
+```
+
+Перед запуском обновите схему:
+
+```bash
+make migrate
+```
+
+## Observability
+
+API публикует Prometheus metrics на `GET /metrics`. Worker-процессы поднимают
+внутренние endpoints, которые автоматически собирает Compose Prometheus:
+
+- API — `app:8000/metrics`;
+- workflow worker — `worker:9001/metrics`;
+- outbox publisher — `outbox-publisher:9002/metrics`;
+- analytics worker — `analytics-worker:9003/metrics`.
+
+Собираются HTTP count/duration, active/completed/failed runs, run duration,
+LLM/tool duration и errors, token usage, Kafka consumer lag и количество pending
+outbox events. Labels содержат только ограниченные значения вроде route template,
+HTTP method, model, tool и Kafka topic. `run_id`, `agent_id`, `user_id` в labels не
+используются.
+
+OpenTelemetry spans создаются для API request, Kafka consume, workflow, graph node,
+LLM call и tool call. В span attributes не записываются prompts, сообщения,
+параметры и результаты инструментов, API keys и идентификаторы пользователей или
+запусков. JSON-логи содержат `correlation_id` и активный `trace_id`.
+
+После `docker compose up --build -d` доступны:
+
+- Prometheus: `http://localhost:9090`;
+- Grafana: `http://localhost:3000` (`admin` / `admin` по умолчанию);
+- OTLP HTTP: `http://localhost:4318`.
+
+Grafana автоматически получает Prometheus и Tempo datasources и dashboard
+`AgentFlow Overview`.
+
+```env
+AGENTFLOW_OTEL_ENABLED=true
+AGENTFLOW_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318/v1/traces
+AGENTFLOW_METRICS_PORT=9001
+GF_SECURITY_ADMIN_USER=admin
+GF_SECURITY_ADMIN_PASSWORD=admin
+```
+
+```bash
+make logs-prometheus
+make logs-grafana
+```
 
 ## HTTP-инфраструктура
 
@@ -371,3 +638,23 @@ src/
 tests/
 └── integration/           # тесты с реальной инфраструктурой
 ```
+
+## Нагрузочные тесты
+
+В `loadtests/` находится набор k6-сценариев для создания и polling Run,
+параллельного выполнения 10/50/100 workflow, cancellation и контролируемых отказов
+LLM, tools, Kafka, worker и Qdrant. Отдельный Compose override запускает
+детерминированный OpenAI-compatible mock LLM и не используется обычным окружением.
+
+```bash
+make benchmark-up
+docker compose exec app alembic upgrade head
+make benchmark-10
+make benchmark-50
+make benchmark-100
+```
+
+Подробные команды и описание метрик находятся в
+[`docs/load-testing.md`](docs/load-testing.md). Результаты сохраняются локально в
+`benchmark-output/`; для оформления используйте пустой шаблон
+[`docs/benchmark-results.md`](docs/benchmark-results.md).

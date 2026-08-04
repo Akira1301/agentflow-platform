@@ -24,6 +24,7 @@ def create_llm_provider(
             timeout_seconds=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
             retry_base_delay_seconds=settings.llm_retry_base_delay_seconds,
+            retry_jitter_ratio=settings.llm_retry_jitter_ratio,
             client=client,
         )
     raise LLMConfigurationError(f"Unsupported LLM provider: {settings.llm_provider}")

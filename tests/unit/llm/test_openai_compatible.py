@@ -70,6 +70,7 @@ def provider(
         timeout_seconds=5,
         max_retries=max_retries,
         retry_base_delay_seconds=0.1,
+        retry_jitter_ratio=0,
         client=client,
         sleep=sleep or no_sleep,
         clock=clock or (lambda: 1.0),

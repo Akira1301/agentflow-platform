@@ -1,0 +1,24 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "panels": [
+    {"type": "stat", "title": "Active runs", "targets": [{"expr": "agentflow_active_runs"}], "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0}},
+    {"type": "stat", "title": "Completed runs", "targets": [{"expr": "sum(agentflow_completed_runs_total)"}], "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0}},
+    {"type": "stat", "title": "Failed runs", "targets": [{"expr": "sum(agentflow_failed_runs_total)"}], "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0}},
+    {"type": "stat", "title": "Outbox pending", "targets": [{"expr": "agentflow_outbox_pending_events"}], "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0}},
+    {"type": "timeseries", "title": "HTTP request rate", "targets": [{"expr": "sum by (method, route) (rate(agentflow_http_requests_total[5m]))"}], "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4}},
+    {"type": "timeseries", "title": "HTTP p95 duration", "targets": [{"expr": "histogram_quantile(0.95, sum by (le, route) (rate(agentflow_http_request_duration_seconds_bucket[5m])))"}], "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4}},
+    {"type": "timeseries", "title": "Run p95 duration", "targets": [{"expr": "histogram_quantile(0.95, sum by (le) (rate(agentflow_run_duration_seconds_bucket[5m])))"}], "gridPos": {"h": 8, "w": 8, "x": 0, "y": 12}},
+    {"type": "timeseries", "title": "LLM duration", "targets": [{"expr": "histogram_quantile(0.95, sum by (le, provider, model) (rate(agentflow_llm_call_duration_seconds_bucket[5m])))"}], "gridPos": {"h": 8, "w": 8, "x": 8, "y": 12}},
+    {"type": "timeseries", "title": "Tool errors", "targets": [{"expr": "sum by (tool) (rate(agentflow_tool_call_errors_total[5m]))"}], "gridPos": {"h": 8, "w": 8, "x": 16, "y": 12}},
+    {"type": "timeseries", "title": "Token usage", "targets": [{"expr": "sum by (model, token_type) (rate(agentflow_llm_tokens_total[5m]))"}], "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20}},
+    {"type": "timeseries", "title": "Kafka consumer lag", "targets": [{"expr": "agentflow_kafka_consumer_lag"}], "gridPos": {"h": 8, "w": 12, "x": 12, "y": 20}}
+  ],
+  "schemaVersion": 41,
+  "tags": ["agentflow"],
+  "templating": {"list": []},
+  "time": {"from": "now-1h", "to": "now"},
+  "title": "AgentFlow Overview",
+  "uid": "agentflow-overview",
+  "version": 1
+}

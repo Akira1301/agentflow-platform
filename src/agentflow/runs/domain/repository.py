@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from typing import Protocol, Self
 from uuid import UUID
 
+from agentflow.messaging.outbox import OutboxRepository
 from agentflow.runs.domain.entities import Run, RunStep
+from agentflow.runs.events import RunStreamEventRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +40,8 @@ class RunUnitOfWork(Protocol):
     agent_configurations: AgentRunConfigurationRepository
     runs: RunRepository
     steps: RunStepRepository
+    outbox: OutboxRepository
+    events: RunStreamEventRepository
 
     async def __aenter__(self) -> Self: ...
 

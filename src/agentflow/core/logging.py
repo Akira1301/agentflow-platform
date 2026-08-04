@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from agentflow.core.middleware import correlation_id_context
+from agentflow.observability.tracing import current_trace_id
 
 
 class JsonFormatter(logging.Formatter):
@@ -18,6 +19,9 @@ class JsonFormatter(logging.Formatter):
         correlation_id = correlation_id or correlation_id_context.get()
         if correlation_id:
             payload["correlation_id"] = correlation_id
+        trace_id = current_trace_id()
+        if trace_id:
+            payload["trace_id"] = trace_id
         tool_data = getattr(record, "tool_data", None)
         if tool_data is not None:
             payload["tool"] = tool_data

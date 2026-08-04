@@ -1,6 +1,10 @@
+import logging
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from agentflow.coordination.errors import CoordinationUnavailableError
+from agentflow.coordination.ports import RunCoordinationStore
+from agentflow.messaging.outbox_events import run_requested_event, run_status_event
 from agentflow.runs.domain.entities import Run, RunStep
 from agentflow.runs.domain.errors import (
     RunAgentNotActiveError,
@@ -9,11 +13,24 @@ from agentflow.runs.domain.errors import (
     RunVersionConflictError,
 )
 from agentflow.runs.domain.repository import RunUnitOfWork
+from agentflow.runs.events import RunStreamEvent, RunStreamEventType
+
+logger = logging.getLogger(__name__)
 
 
 class RunService:
-    def __init__(self, unit_of_work: RunUnitOfWork) -> None:
+    def __init__(
+        self,
+        unit_of_work: RunUnitOfWork,
+        *,
+        correlation_id: UUID | None = None,
+        coordination: RunCoordinationStore | None = None,
+        cancellation_ttl_seconds: int = 86400,
+    ) -> None:
         self._unit_of_work = unit_of_work
+        self._correlation_id = correlation_id or uuid4()
+        self._coordination = coordination
+        self._cancellation_ttl_seconds = cancellation_ttl_seconds
 
     async def create(self, *, agent_id: UUID, input: dict[str, Any]) -> Run:
         async with self._unit_of_work as unit_of_work:
@@ -29,8 +46,25 @@ class RunService:
                 max_steps=configuration.max_steps,
             )
             await unit_of_work.runs.add(run)
+            await unit_of_work.outbox.add(
+                run_requested_event(run, correlation_id=self._correlation_id)
+            )
             await unit_of_work.commit()
         return run
+
+    async def _signal_cancellation(self, run_id: UUID) -> None:
+        if self._coordination is None:
+            return
+        try:
+            await self._coordination.request_cancellation(
+                run_id, ttl_seconds=self._cancellation_ttl_seconds
+            )
+        except CoordinationUnavailableError:
+            logger.warning(
+                "Redis cancellation signal was unavailable; "
+                "PostgreSQL status is authoritative",
+                extra={"run_id": str(run_id)},
+            )
 
     async def get(self, run_id: UUID) -> Run:
         async with self._unit_of_work as unit_of_work:
@@ -49,7 +83,22 @@ class RunService:
                 raise RunVersionConflictError
             run.cancel()
             await unit_of_work.runs.update(run, expected_version=expected_version)
+            await unit_of_work.outbox.add(
+                run_status_event(
+                    run,
+                    correlation_id=self._correlation_id,
+                    causation_id=None,
+                )
+            )
+            await unit_of_work.events.add(
+                RunStreamEvent.create(
+                    run_id=run.id,
+                    event_type=RunStreamEventType.RUN_CANCELLED,
+                    payload={"status": run.status.value},
+                )
+            )
             await unit_of_work.commit()
+        await self._signal_cancellation(run_id)
         return run
 
     @staticmethod

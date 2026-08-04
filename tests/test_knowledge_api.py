@@ -20,7 +20,9 @@ async def knowledge_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     )
     app.dependency_overrides[get_knowledge_service] = lambda: service
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer development-api-token"},
     ) as client:
         yield client
     app.dependency_overrides.clear()
@@ -160,3 +162,20 @@ async def test_document_and_metadata_validation_errors(
         data={"metadata": "[]"},
     )
     assert invalid_metadata.status_code == 422
+
+
+async def test_upload_is_rejected_before_reading_unbounded_content(
+    knowledge_client: AsyncClient,
+    app: FastAPI,
+) -> None:
+    app.state.settings.knowledge_max_upload_bytes = 1024
+    knowledge_base = await create_knowledge_base(knowledge_client)
+
+    response = await knowledge_client.post(
+        f"/api/v1/knowledge-bases/{knowledge_base['id']}/documents",
+        files={"file": ("large.txt", b"x" * 1025, "text/plain")},
+        data={"metadata": "{}"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"

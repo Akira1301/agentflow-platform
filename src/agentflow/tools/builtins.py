@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Protocol
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from agentflow.tools.contracts import Tool
 from agentflow.tools.exceptions import ToolExecutionError
 from agentflow.tools.registry import ToolRegistry
 
@@ -198,7 +199,10 @@ def register_builtin_tools(
     *,
     log_backend: LogSearchBackend | None = None,
     metrics_backend: MetricsBackend | None = None,
+    readonly_sql_tool: Tool[Any, Any] | None = None,
 ) -> None:
     registry.register(CalculatorTool())
     registry.register(SearchLogsTool(log_backend or InMemoryLogSearchBackend()))
     registry.register(QueryMetricsTool(metrics_backend or InMemoryMetricsBackend()))
+    if readonly_sql_tool is not None:
+        registry.register(readonly_sql_tool)

@@ -14,7 +14,9 @@ async def agents_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     unit_of_work = InMemoryAgentUnitOfWork()
     app.dependency_overrides[get_agent_service] = lambda: AgentService(unit_of_work)
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer development-api-token"},
     ) as client:
         yield client
     app.dependency_overrides.clear()

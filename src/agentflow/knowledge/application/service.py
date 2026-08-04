@@ -67,14 +67,20 @@ class KnowledgeService:
             description=description,
             embedding_model=embedding_model,
         )
-        async with self._unit_of_work as unit_of_work:
-            await unit_of_work.knowledge_bases.add(knowledge_base)
-            await unit_of_work.commit()
+        collection_name = knowledge_collection_name(str(knowledge_base.id))
         if self._vector_store is not None and self._embedding_provider is not None:
             await self._vector_store.ensure_collection(
-                knowledge_collection_name(str(knowledge_base.id)),
+                collection_name,
                 dimension=self._embedding_provider.dimension,
             )
+        try:
+            async with self._unit_of_work as unit_of_work:
+                await unit_of_work.knowledge_bases.add(knowledge_base)
+                await unit_of_work.commit()
+        except Exception:
+            if self._vector_store is not None and self._embedding_provider is not None:
+                await self._vector_store.delete_collection(collection_name)
+            raise
         return knowledge_base
 
     async def get_knowledge_base(self, knowledge_base_id: UUID) -> KnowledgeBase:

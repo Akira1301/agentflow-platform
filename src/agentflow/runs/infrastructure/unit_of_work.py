@@ -3,6 +3,10 @@ from typing import Self
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentflow.messaging.outbox_repository import SqlAlchemyOutboxRepository
+from agentflow.runs.infrastructure.event_repository import (
+    SqlAlchemyRunStreamEventRepository,
+)
 from agentflow.runs.infrastructure.repositories import (
     SqlAlchemyAgentRunConfigurationRepository,
     SqlAlchemyRunRepository,
@@ -16,6 +20,8 @@ class SqlAlchemyRunUnitOfWork:
         self.agent_configurations = SqlAlchemyAgentRunConfigurationRepository(session)
         self.runs = SqlAlchemyRunRepository(session)
         self.steps = SqlAlchemyRunStepRepository(session)
+        self.outbox = SqlAlchemyOutboxRepository(session)
+        self.events = SqlAlchemyRunStreamEventRepository(session)
 
     async def __aenter__(self) -> Self:
         await self._session.begin()

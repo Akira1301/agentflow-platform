@@ -8,6 +8,8 @@ from pydantic import BaseModel
 from agentflow.tools.domain import ToolCallStatus
 from agentflow.tools.exceptions import (
     ToolAlreadyRegisteredError,
+    ToolCircuitOpenError,
+    ToolExecutionError,
     ToolInputValidationError,
     ToolNotFoundError,
     ToolOutputValidationError,
@@ -27,6 +29,7 @@ class ExampleInput(BaseModel):
 class ExampleOutput(BaseModel):
     value: int
     token: str = ""
+    message: str = ""
 
 
 class ExampleTool:
@@ -83,6 +86,18 @@ async def test_validates_input_and_output() -> None:
     assert call.attempt_count == 1
 
 
+async def test_validation_secret_is_not_persisted_in_error() -> None:
+    recorder = InMemoryToolCallRecorder()
+    registry = ToolRegistry(recorder=recorder, max_retries=0)
+    registry.register(ExampleTool())
+
+    with pytest.raises(ToolInputValidationError):
+        await registry.execute("example", {"value": "secret-value-that-is-not-an-int"})
+
+    call = next(iter(recorder.calls.values()))
+    assert "secret-value" not in (call.error or "")
+
+
 async def test_retries_transient_error_for_idempotent_tool() -> None:
     tool = ExampleTool(
         outcomes=[ToolTransientError("temporary"), ExampleOutput(value=7)]
@@ -113,6 +128,35 @@ async def test_does_not_retry_non_idempotent_tool() -> None:
     assert tool.calls == 1
 
 
+async def test_circuit_breaker_opens_only_for_transient_tool_failures() -> None:
+    transient = ExampleTool(outcomes=[ToolTransientError("offline")])
+    registry = ToolRegistry(
+        max_retries=0,
+        circuit_breaker_failure_threshold=1,
+        circuit_breaker_reset_timeout_seconds=60,
+    )
+    registry.register(transient)
+
+    with pytest.raises(ToolTransientError):
+        await registry.execute("example", {"value": 1})
+    with pytest.raises(ToolCircuitOpenError):
+        await registry.execute("example", {"value": 1})
+    assert transient.calls == 1
+
+    permanent = ExampleTool(
+        outcomes=[ToolExecutionError("bad request"), ExampleOutput(value=2)]
+    )
+    other = ToolRegistry(
+        max_retries=0,
+        circuit_breaker_failure_threshold=1,
+        circuit_breaker_reset_timeout_seconds=60,
+    )
+    other.register(permanent)
+    with pytest.raises(ToolExecutionError):
+        await other.execute("example", {"value": 2})
+    assert (await other.execute("example", {"value": 2})).value == 2
+
+
 async def test_reports_timeout_and_retry_exhaustion() -> None:
     class SlowTool(ExampleTool):
         timeout_seconds = 0.001
@@ -138,17 +182,36 @@ async def test_masks_sensitive_fields_in_logs_and_persistence(
 ) -> None:
     recorder = InMemoryToolCallRecorder()
     registry = ToolRegistry(recorder=recorder, max_retries=0)
-    registry.register(ExampleTool())
+    registry.register(
+        ExampleTool(
+            outcomes=[
+                ExampleOutput(
+                    value=1,
+                    token="result-token",
+                    message="secret-in-unstructured-output",
+                )
+            ]
+        )
+    )
 
     with caplog.at_level(logging.INFO):
-        await registry.execute("example", {"value": 1, "api_key": "input-secret"})
+        await registry.execute(
+            "example", {"value": 1, "api_key": "input-secret-in-free-text"}
+        )
 
     call = next(iter(recorder.calls.values()))
     assert call.input["api_key"] == "***"
-    assert call.output == {"value": 1, "token": "***"}
+    assert call.output == {
+        "value": 1,
+        "token": "***",
+        "message": "secret-in-unstructured-output",
+    }
     tool_records = [
         record.tool_data for record in caplog.records if hasattr(record, "tool_data")
     ]
     assert tool_records
-    assert "input-secret" not in repr(tool_records)
+    assert "input-secret-in-free-text" not in repr(tool_records)
     assert "result-token" not in repr(tool_records)
+    assert "secret-in-unstructured-output" not in repr(tool_records)
+    assert all("input" not in item for item in tool_records)
+    assert all("output" not in item for item in tool_records)

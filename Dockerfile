@@ -17,6 +17,7 @@ FROM base AS test
 
 RUN pip install --no-cache-dir ".[dev]"
 COPY tests ./tests
+COPY loadtests ./loadtests
 
 CMD ["pytest"]
 
